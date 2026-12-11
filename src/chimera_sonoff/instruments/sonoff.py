@@ -1,58 +1,65 @@
+# SPDX-FileCopyrightText: 2015-present William Schoenell <wschoenell@gmail.com>
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Sonoff and other Tasmota relays, switched through Tasmota's HTTP command API."""
+
 import json
+import urllib.parse
 import urllib.request
 
 from chimera.core.chimeraobject import ChimeraObject
+from chimera.core.exceptions import ChimeraException
+from chimera.core.lock import lock
 from chimera.interfaces.switch import Switch
+
+DEFAULT_TIMEOUT = 5.0
 
 
 class SONOFF(ChimeraObject, Switch):
-    __config__ = {"device": "192.168.0.254",
-                  "output": 1,  # Which output to switch on/off
-                  "switch_timeout": None,  # Maximum number of seconds to wait for state change
-                  "user": "",
-                  "password": ""
-                  }
+    __config__ = {
+        "device": "192.168.0.254",  # host or host:port of the Tasmota device
+        "output": 1,  # relay number, for devices with more than one
+        "switch_timeout": DEFAULT_TIMEOUT,  # seconds to wait for the device
+        "user": "",
+        "password": "",
+    }
 
-    def __init__(self):
-        super().__init__()
-        self.states = None
+    @lock
+    def switch_on(self):
+        return self._switch(True)
 
-    def _setstate(self, state):
-        addr = f"http://{self['device']}/cm?user={self['user']}&password={self['password']}&cmnd=POWER{self['output']}%20{state}"
-        with urllib.request.urlopen(addr, timeout=1) as response:
-            contents = json.loads(response.read().decode())
-        target_state = True if state == 1 else False
-        return self._ParseIsSwitchedOn(contents) == target_state
+    @lock
+    def switch_off(self):
+        return self._switch(False)
 
-    def switchOn(self):
-        if not self.isSwitchedOn():
-            if self._setstate(1):
-                self.switchedOn()
-                return True
-            else:
-                return False
-        else:
+    def is_switched_on(self):
+        return self._command(f"POWER{self['output']}")
+
+    def _switch(self, on):
+        if self.is_switched_on() == on:
             return True
-
-    def switchOff(self):
-        if self.isSwitchedOn():
-            if self._setstate(0):
-                self.switchedOff()
-                return True
-            else:
-                return False
+        if self._command(f"POWER{self['output']} {'ON' if on else 'OFF'}") != on:
+            return False
+        if on:
+            self.switched_on()
         else:
-            return True
+            self.switched_off()
+        return True
 
-    def isSwitchedOn(self):
-        addr = f"http://{self['device']}/cm?user={self['user']}&password={self['password']}&cmnd=POWER{self['output']}"
-        print(addr)
-        with urllib.request.urlopen(addr, timeout=1) as response:
-            contents = json.loads(response.read().decode())
-        return self._ParseIsSwitchedOn(contents)
-        
-    def _ParseIsSwitchedOn(self, contents):
-        if "POWER" in contents:
-            return contents["POWER"] == "ON"
-        else:
-            return contents[f"POWER{self['output']}"] == "ON"
+    def _command(self, cmnd):
+        query = urllib.parse.urlencode(
+            {"user": self["user"], "password": self["password"], "cmnd": cmnd}
+        )
+        # a silent device must not block the caller forever
+        timeout = self["switch_timeout"] or DEFAULT_TIMEOUT
+        with urllib.request.urlopen(
+            f"http://{self['device']}/cm?{query}", timeout=timeout
+        ) as response:
+            reply = json.loads(response.read().decode())
+        return self._is_on(reply)
+
+    def _is_on(self, reply):
+        # single-relay devices answer POWER even when asked for POWER1
+        for key in (f"POWER{self['output']}", "POWER"):
+            if key in reply:
+                return reply[key] == "ON"
+        raise ChimeraException(f"{self['device']}: unexpected reply {reply}")

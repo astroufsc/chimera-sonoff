@@ -23,10 +23,18 @@ Add the following to your `chimera.config` file:
 
 ```yaml
 instruments:
-    - name: chimera-sonoff
-      type: SonoffInstrument
+    - name: lamp
+      type: SONOFF
+      device: 192.168.0.254  # host or host:port of the Tasmota device
+      output: 1              # relay number, for devices with more than one
+      user: admin            # Tasmota web admin user, if WebPassword is set
+      password: secret
+      switch_timeout: 5      # seconds to wait for the device to answer
 ```
 
+`SONOFF` implements chimera's `Switch` interface over Tasmota's HTTP command
+API (`/cm?cmnd=POWER<n>`), so it works with any Tasmota firmware relay, not
+only Sonoff hardware.
 
 
 
